@@ -28218,6 +28218,8 @@ async function _kurirLoadMyDeliveries() {
     // Lacak Kurir: siarkan posisi HANYA utk pesanan yang sedang dijemput/diantar (berhenti otomatis kalau tak ada).
     // Sumber = daftar pesanan aktif (bukan tab yang sedang dibuka), jadi buka tab Selesai tak menghentikan siaran.
     try { if (window._yfSyncAutoShare && st.activeRows) window._yfSyncAutoShare(st.activeRows.filter(o => o.status === 'dijemput' || o.status === 'menuju').map(o => o.id)); } catch (e) {}
+    // Aplikasi Android: layanan lokasi latar belakang utk semua pesanan yang sedang diantar kurir ini
+    try { if (window._ymBgTrackSync && st.activeRows) window._ymBgTrackSync('food', st.activeRows.filter(o => ['diterima', 'dimasak', 'dijemput', 'menuju'].includes(o.status)).map(o => o.id), true); } catch (e) {}
     const r = await window._supaFetch(`/rest/v1/food_orders?${base}${_yfTabStatusFilter(st.tab)}&select=*&order=created_at.desc&limit=${st.limit}`);
     let rows = r.ok ? await r.json() : [];
     if (seq !== st.seq) return; // ada muat yang lebih baru — buang hasil lama
@@ -30251,7 +30253,7 @@ document.addEventListener('DOMContentLoaded', () => setTimeout(() => {
     _bsUnsubscribe();
     try{
       _channel = window.supabase.channel('bs_orders_'+uid)
-        .on('postgres_changes', { event:'*', schema:'public', table:'yallakurir_orders', filter:'sender_id=eq.'+uid }, ()=>{ _bsLoadOrders(); })
+        .on('postgres_changes', { event:'*', schema:'public', table:'yallakurir_orders', filter:'sender_id=eq.'+uid }, (p)=>{ if (window._yfLocOnlyChange && window._yfLocOnlyChange(p, window._ykSenderSig || (window._ykSenderSig = {}))) return; _bsLoadOrders(); })
         .subscribe();
     }catch(e){}
   }
@@ -30741,6 +30743,14 @@ function _kbSubscribeOrderStatus(orderId) {
   _kbOrderChannel = window.supabase.channel('yk_order_' + orderId)
     .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'yallakurir_orders', filter: 'id=eq.' + orderId }, (payload) => {
       const o = payload.new; if (!o) return;
+      // Panel kurir sudah tampil utk pesanan & kurir yang sama → update ini hanya posisi kurir
+      // (dikirim layanan lokasi aplikasi kurir) → geser titik motor saja, jangan buat ulang panel/peta.
+      const cur = window._kbActiveOrder;
+      if (o.status === 'diambil' && cur && cur.id === o.id && cur.status === 'diambil' && cur.courier_id === o.courier_id) {
+        Object.assign(cur, o);
+        if (o.courier_lat != null && o.courier_lng != null && window._kbApplyCourierLoc) window._kbApplyCourierLoc(+o.courier_lat, +o.courier_lng);
+        return;
+      }
       if (o.status === 'diambil') _kbShowCourierPanel(o);
       else if (o.status === 'selesai') _kbOrderCompleted(o);
     })
@@ -30913,11 +30923,10 @@ function _kbSubscribeCourierLoc(orderId, map, pickupLat, pickupLng) {
     size: [30, 30], anchor: [15, 15], interactive: false, zIndex: 4
   };
   const _kbGeo = {}; // penyaring lapis kedua di sisi penerima
-  _kbTrackChannel = window.supabase.channel('yk_track_' + orderId, { config: { broadcast: { self: false } } })
-    .on('broadcast', { event: 'loc' }, (msg) => {
-      const payload = msg && msg.payload;
-      if (window._kbCourierMap !== map || !payload) return;
-      const lat = +payload.lat, lng = +payload.lng;
+  // Satu fungsi utk 2 sumber posisi: BROADCAST (kurir buka aplikasi) & kolom DB courier_lat/lng
+  // (layanan lokasi aplikasi Android kurir — tetap jalan walau aplikasi kurir ditutup).
+  const applyLoc = (lat, lng) => {
+      if (window._kbCourierMap !== map) return;
       if (isNaN(lat) || isNaN(lng)) return;
       if (window._ymGeoFilter && !window._ymGeoFilter(_kbGeo, lat, lng, null)) return;
       _kbCourierLast = { lat, lng };
@@ -30938,8 +30947,21 @@ function _kbSubscribeCourierLoc(orderId, map, pickupLat, pickupLng) {
           _kbCourierLine = map.addPolyline(pts, { color: '#2563EB', weight: 4, opacity: .85, dashArray: pathC ? null : '6,8' });
         });
       }
+  };
+  window._kbApplyCourierLoc = applyLoc;
+  _kbTrackChannel = window.supabase.channel('yk_track_' + orderId, { config: { broadcast: { self: false } } })
+    .on('broadcast', { event: 'loc' }, (msg) => {
+      const payload = msg && msg.payload;
+      if (!payload) return;
+      applyLoc(+payload.lat, +payload.lng);
     })
     .subscribe();
+  // Posisi terakhir yang tersimpan (≤ 30 menit) → titik motor langsung muncul tanpa menunggu siaran
+  const cur = window._kbActiveOrder;
+  if (cur && cur.id === orderId && cur.courier_lat != null && cur.courier_lng != null &&
+      (!cur.courier_loc_at || Date.now() - new Date(cur.courier_loc_at).getTime() < 30 * 60000)) {
+    applyLoc(+cur.courier_lat, +cur.courier_lng);
+  }
 }
 window._kbRecenterCourier = function() {
   const m = window._kbCourierMap, p = _kbCourierLast;
@@ -32346,7 +32368,7 @@ function _ykOrderBadgeSubscribeGlobal() {
   const uid = window._S?.user?.uid; if (!uid || !window.supabase) return;
   if (_ykOrderBadgeChannel) { try { window.supabase.removeChannel(_ykOrderBadgeChannel); } catch (e) {} }
   _ykOrderBadgeChannel = window.supabase.channel('yk_orderqueue_badge_' + uid)
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'yallakurir_orders' }, () => { _ykOrderBadgeRefresh(); })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'yallakurir_orders' }, (p) => { if (window._yfLocOnlyChange && window._yfLocOnlyChange(p, window._ykBadgeSig || (window._ykBadgeSig = {}))) return; _ykOrderBadgeRefresh(); })
     .subscribe();
 }
 
@@ -32512,6 +32534,8 @@ async function _ykLoadMyDeliveries() {
     const r = await window._supaFetch(`/rest/v1/yallakurir_orders?courier_id=eq.${encodeURIComponent(uid)}&status=in.(diambil,selesai)&select=*&order=created_at.desc&limit=20`);
     const rows = r.ok ? await r.json() : [];
     window._ykMineById = {}; rows.forEach(o => { window._ykMineById[o.id] = o; });
+    // Aplikasi Android: layanan lokasi latar belakang (daftar lengkap kalau < 20 baris)
+    try { if (window._ymBgTrackSync) window._ymBgTrackSync('yk', rows.filter(o => o.status === 'diambil').map(o => o.id), rows.length < 20); } catch (e) {}
     if (!rows.length) { box.innerHTML = '<p class="text-center text-gray-400 text-xs py-4">Belum ada pesanan yang kamu antar.</p>'; _ykSyncAutoShare([]); return; }
 
     // Badge unread PER TOMBOL 'Chat Pengirim' — pesan dari pengirim (bukan dari kurir sendiri)
@@ -32920,7 +32944,7 @@ function _ykSubscribeRealtime() {
   // filter, semua perubahan memicu reload; waiting room hanya ambil mencari_kurir jadi order
   // yang sudah diambil LANGSUNG lenyap dari dashboard kurir lain (realtime).
   _ykChannel = window.supabase.channel('yallakurir_orders_kurir_pool')
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'yallakurir_orders' }, () => { _ykLoadWaitingRoom(); _ykLoadMyDeliveries(); })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'yallakurir_orders' }, (p) => { if (window._yfLocOnlyChange && window._yfLocOnlyChange(p, window._ykDashSig || (window._ykDashSig = {}))) return; _ykLoadWaitingRoom(); _ykLoadMyDeliveries(); })
     .subscribe();
 }
 
@@ -35082,6 +35106,145 @@ window._yfLocOnlyChange = function (payload, sigMap) {
       var r = await _prevOpenAdminPanel.apply(this, arguments);
       try{ window.ymRefreshKurirPendingBadge(); }catch(e){}
       return r;
+    };
+  }
+})();
+</script>
+
+<!-- ═══════════════════════════════════════════════════════════════
+     LOKASI KURIR LATAR BELAKANG (hanya aplikasi Android versi baru)
+     Selama kurir mengantar pesanan YallaFood / Kirim Barang, layanan native
+     CourierTrackService mengirim GPS ke RPC ym_bg_track walau aplikasi ditutup.
+     • _ymBgTrackSync(kind, ids, complete) dipanggil dasbor kurir dengan daftar
+       pesanan aktif → minta token (RPC ym_issue_track_token) & nyalakan layanan.
+     • Sebelum pertama kali: kotak penjelasan (wajib kebijakan Google Play).
+     • Server membalas "stop" saat pesanan selesai/batal → layanan mati sendiri.
+     PWA / iPhone / APK lama (tanpa plugin CourierTrack): blok ini tidak aktif.
+     ═══════════════════════════════════════════════════════════════ -->
+<script>
+(function () {
+  var C = window.Capacitor;
+  var isNative = false;
+  try { isNative = !!(C && C.isNativePlatform && C.isNativePlatform()); } catch (e) {}
+  if (!isNative) return;
+  var avail = false;
+  try { avail = C.isPluginAvailable ? C.isPluginAvailable('CourierTrack') : !!(C.Plugins && C.Plugins.CourierTrack); } catch (e) {}
+  if (!avail || !C.Plugins || !C.Plugins.CourierTrack) return;
+  var T = C.Plugins.CourierTrack;
+
+  var MAP_KEY = 'ym_bgtrack_map_v1';      // { "food:<orderId>": token, "yk:<orderId>": token }
+  var CONSENT_KEY = 'ym_bgtrack_consent_v1';
+  var declinedThisSession = false;
+  var pending = {}, busy = false;
+
+  function loadMap() { try { return JSON.parse(localStorage.getItem(MAP_KEY) || '{}') || {}; } catch (e) { return {}; } }
+  function saveMap(m) { try { localStorage.setItem(MAP_KEY, JSON.stringify(m)); } catch (e) {} }
+  function hasConsent() { try { return localStorage.getItem(CONSENT_KEY) === '1'; } catch (e) { return false; } }
+
+  // ── Kotak penjelasan (prominent disclosure) ──
+  function askConsent() {
+    return new Promise(function (resolve) {
+      var old = document.getElementById('ymBgTrackConsent'); if (old) old.remove();
+      var w = document.createElement('div');
+      w.id = 'ymBgTrackConsent';
+      w.style.cssText = 'position:fixed;inset:0;z-index:2147483000;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:20px';
+      w.innerHTML =
+        '<div style="background:#fff;border-radius:20px;max-width:380px;width:100%;padding:22px 20px 18px;box-shadow:0 20px 50px rgba(0,0,0,.3);font-family:inherit">' +
+          '<div style="width:52px;height:52px;border-radius:50%;background:#D1FAE5;display:flex;align-items:center;justify-content:center;margin:0 auto 12px">' +
+            '<svg xmlns="http://www.w3.org/2000/svg" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#059669" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0"/><circle cx="12" cy="10" r="3"/></svg>' +
+          '</div>' +
+          '<p style="font-size:17px;font-weight:800;color:#111827;text-align:center;margin:0 0 10px">Bagikan lokasi selama mengantar</p>' +
+          '<p style="font-size:13.5px;line-height:1.6;color:#111827;margin:0 0 10px">YallaMart mengumpulkan <b>data lokasimu</b> untuk menampilkan posisimu kepada pembeli atau pengirim selama kamu mengantar pesanan, <b>termasuk saat aplikasi ditutup atau tidak sedang digunakan</b>.</p>' +
+          '<p style="font-size:13.5px;line-height:1.6;color:#111827;margin:0 0 10px">Lokasi hanya dibagikan selama pengantaran berlangsung dan <b>berhenti otomatis</b> saat pesanan selesai atau dibatalkan. Selama aktif, notifikasi <i>"YallaMart sedang membagikan lokasimu"</i> akan tampil.</p>' +
+          '<p style="font-size:12px;line-height:1.5;color:#4b5563;margin:0 0 16px">Lokasimu tidak dijual dan tidak dipakai untuk iklan.</p>' +
+          '<button id="ymBgTrackYes" style="width:100%;background:#10B981;color:#fff;font-weight:800;font-size:14px;border:none;border-radius:12px;padding:12px;cursor:pointer;margin-bottom:8px">Setuju &amp; Lanjutkan</button>' +
+          '<button id="ymBgTrackNo" style="width:100%;background:#fff;color:#374151;font-weight:700;font-size:13.5px;border:1px solid #e5e7eb;border-radius:12px;padding:11px;cursor:pointer">Tidak sekarang</button>' +
+        '</div>';
+      document.body.appendChild(w);
+      function done(ok) { w.remove(); resolve(ok); }
+      document.getElementById('ymBgTrackYes').onclick = function () { try { localStorage.setItem(CONSENT_KEY, '1'); } catch (e) {} done(true); };
+      document.getElementById('ymBgTrackNo').onclick = function () { done(false); };
+    });
+  }
+
+  async function requestLocationPermission() {
+    try {
+      var G = C.Plugins.Geolocation; if (!G || !G.requestPermissions) return false;
+      var r = await G.requestPermissions({ permissions: ['location'] });
+      return !!(r && (r.location === 'granted' || r.coarseLocation === 'granted'));
+    } catch (e) { return false; }
+  }
+
+  async function startToken(tok) {
+    var args = { token: tok, url: window._SUPA_URL, apikey: window._supaKey };
+    try { await T.start(args); return true; }
+    catch (e) {
+      if (/no_location_permission/.test(String(e && (e.message || e)))) {
+        if (await requestLocationPermission()) { try { await T.start(args); return true; } catch (e2) {} }
+        if (typeof showToast === 'function') showToast('Izinkan akses lokasi supaya pembeli bisa melihat posisimu', 'red');
+      }
+      return false;
+    }
+  }
+
+  async function doSync(kind, ids, complete) {
+    var uid = window._S && window._S.user && window._S.user.uid;
+    if (!uid || !window._supaFetch) return;
+    var map = loadMap();
+    var live = {};
+    try { var st = await T.status(); (st && st.tokens || []).forEach(function (t) { live[t] = 1; }); } catch (e) {}
+    var want = {}; ids.forEach(function (id) { want[kind + ':' + id] = 1; });
+    // Pesanan yang sudah tidak aktif → matikan tokennya sekarang (tanpa menunggu balasan "stop" server)
+    if (complete) {
+      for (var k in map) {
+        if (k.indexOf(kind + ':') === 0 && !want[k]) { try { await T.stop({ token: map[k] }); } catch (e) {} delete map[k]; }
+      }
+    }
+    if (!ids.length) { saveMap(map); return; }
+    if (!hasConsent()) {
+      if (declinedThisSession) { saveMap(map); return; }
+      if (!(await askConsent())) { declinedThisSession = true; saveMap(map); return; }
+    }
+    for (var i = 0; i < ids.length; i++) {
+      var key = kind + ':' + ids[i];
+      if (map[key] && live[map[key]]) continue; // sudah berjalan
+      try {
+        var r = await window._supaFetch('/rest/v1/rpc/ym_issue_track_token', { method: 'POST', body: JSON.stringify({ p_kind: kind, p_order_id: ids[i] }) });
+        var tok = r.ok ? await r.json() : null;
+        if (typeof tok !== 'string' || tok.length < 32) { delete map[key]; continue; }
+        if (await startToken(tok)) map[key] = tok;
+        else break; // izin ditolak → jangan ulangi utk pesanan lain sekarang
+      } catch (e) {}
+    }
+    saveMap(map);
+  }
+
+  async function run() {
+    if (busy) return;
+    busy = true;
+    try {
+      while (Object.keys(pending).length) {
+        var kind = Object.keys(pending)[0], job = pending[kind];
+        delete pending[kind];
+        try { await doSync(kind, job.ids, job.complete); } catch (e) {}
+      }
+    } finally { busy = false; }
+  }
+
+  // kind: 'food' (YallaFood) | 'yk' (Kirim Barang). complete=true → ids = SEMUA pesanan aktif kurir ini.
+  window._ymBgTrackSync = function (kind, ids, complete) {
+    if (kind !== 'food' && kind !== 'yk') return;
+    pending[kind] = { ids: (ids || []).filter(Boolean), complete: !!complete };
+    run();
+  };
+
+  // Logout: matikan layanan & lupakan token (akun berikutnya tak boleh meneruskan lokasi akun lama)
+  var _prevLogout = window.doLogout;
+  if (typeof _prevLogout === 'function') {
+    window.doLogout = function () {
+      try { T.stopAll().catch(function () {}); } catch (e) {}
+      saveMap({});
+      return _prevLogout.apply(this, arguments);
     };
   }
 })();
