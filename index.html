@@ -25884,7 +25884,7 @@ async function _yfGetDistanceKm(buyerLat, buyerLng, shopLat, shopLng) {
   const haversine = () => _yfHaversineKm(buyerLat, buyerLng, shopLat, shopLng);
   if (!window._ORS_API_KEY) return haversine();
   try {
-    const url = `https://api.openrouteservice.org/v2/directions/driving-car?api_key=${encodeURIComponent(window._ORS_API_KEY)}&start=${shopLng},${shopLat}&end=${buyerLng},${buyerLat}`;
+    const url = `https://api.heigit.org/openrouteservice/v2/directions/driving-car?api_key=${encodeURIComponent(window._ORS_API_KEY)}&start=${shopLng},${shopLat}&end=${buyerLng},${buyerLat}`;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 8000);
     let res;
@@ -29128,7 +29128,7 @@ window.kurirAdminSetStatus = async function(courierRowId, newStatus, prevStatus)
   async function _mtFetchRoadRoute(fLat, fLng, tLat, tLng) {
     if (!window._ORS_API_KEY) return null;
     try {
-      const url = `https://api.openrouteservice.org/v2/directions/driving-car?api_key=${encodeURIComponent(window._ORS_API_KEY)}&start=${fLng},${fLat}&end=${tLng},${tLat}`;
+      const url = `https://api.heigit.org/openrouteservice/v2/directions/driving-car?api_key=${encodeURIComponent(window._ORS_API_KEY)}&start=${fLng},${fLat}&end=${tLng},${tLat}`;
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 8000);
       let res;
@@ -32892,7 +32892,7 @@ async function _ykLoadPatokanMarkers(map, aliveFn) {
 async function _ykFetchRoadRoute(fLat, fLng, tLat, tLng) {
   if (!window._ORS_API_KEY) return null;
   try {
-    const url = `https://api.openrouteservice.org/v2/directions/driving-car?api_key=${encodeURIComponent(window._ORS_API_KEY)}&start=${fLng},${fLat}&end=${tLng},${tLat}`;
+    const url = `https://api.heigit.org/openrouteservice/v2/directions/driving-car?api_key=${encodeURIComponent(window._ORS_API_KEY)}&start=${fLng},${fLat}&end=${tLng},${tLat}`;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 8000);
     let res;
@@ -35127,9 +35127,20 @@ window._yfLocOnlyChange = function (payload, sigMap) {
   var isNative = false;
   try { isNative = !!(C && C.isNativePlatform && C.isNativePlatform()); } catch (e) {}
   if (!isNative) return;
+  // Penanda uji: hanya di aplikasi "YallaMart DEV" (id .dev) — tampilkan langkah lewat toast
+  var isDev = false;
+  function dbg(msg) {
+    try { localStorage.setItem('ym_bgtrack_dbg', new Date().toISOString() + ' ' + msg); } catch (e) {}
+    if (isDev && typeof showToast === 'function') showToast('[uji lokasi] ' + msg, 'green');
+  }
+  try { if (C.Plugins && C.Plugins.App && C.Plugins.App.getInfo) C.Plugins.App.getInfo().then(function (i) { isDev = !!(i && /\.dev$/.test(i.id || '')); if (isDev) dbg('aktif, plugin=' + (avail ? 'ada' : 'TIDAK ADA')); }).catch(function () {}); } catch (e) {}
   var avail = false;
   try { avail = C.isPluginAvailable ? C.isPluginAvailable('CourierTrack') : !!(C.Plugins && C.Plugins.CourierTrack); } catch (e) {}
-  if (!avail || !C.Plugins || !C.Plugins.CourierTrack) return;
+  if (!avail || !C.Plugins || !C.Plugins.CourierTrack) {
+    // tetap sediakan fungsi kosong supaya terlihat di uji kalau plugin tak terbaca
+    window._ymBgTrackSync = function (kind, ids) { dbg('plugin tidak terbaca (' + kind + ', ' + ((ids || []).length) + ' pesanan)'); };
+    return;
+  }
   var T = C.Plugins.CourierTrack;
 
   var MAP_KEY = 'ym_bgtrack_map_v1';      // { "food:<orderId>": token, "yk:<orderId>": token }
@@ -35179,6 +35190,7 @@ window._yfLocOnlyChange = function (payload, sigMap) {
     var args = { token: tok, url: window._SUPA_URL, apikey: window._supaKey };
     try { await T.start(args); return true; }
     catch (e) {
+      dbg('start ditolak: ' + String(e && (e.message || e)));
       if (/no_location_permission/.test(String(e && (e.message || e)))) {
         if (await requestLocationPermission()) { try { await T.start(args); return true; } catch (e2) {} }
         if (typeof showToast === 'function') showToast('Izinkan akses lokasi supaya pembeli bisa melihat posisimu', 'red');
@@ -35189,6 +35201,7 @@ window._yfLocOnlyChange = function (payload, sigMap) {
 
   async function doSync(kind, ids, complete) {
     var uid = window._S && window._S.user && window._S.user.uid;
+    dbg('sinkron ' + kind + ': ' + ids.length + ' pesanan aktif' + (uid ? '' : ' (BELUM LOGIN)'));
     if (!uid || !window._supaFetch) return;
     var map = loadMap();
     var live = {};
@@ -35211,10 +35224,10 @@ window._yfLocOnlyChange = function (payload, sigMap) {
       try {
         var r = await window._supaFetch('/rest/v1/rpc/ym_issue_track_token', { method: 'POST', body: JSON.stringify({ p_kind: kind, p_order_id: ids[i] }) });
         var tok = r.ok ? await r.json() : null;
-        if (typeof tok !== 'string' || tok.length < 32) { delete map[key]; continue; }
-        if (await startToken(tok)) map[key] = tok;
-        else break; // izin ditolak → jangan ulangi utk pesanan lain sekarang
-      } catch (e) {}
+        if (typeof tok !== 'string' || tok.length < 32) { dbg('token ditolak server (HTTP ' + r.status + ')'); delete map[key]; continue; }
+        if (await startToken(tok)) { map[key] = tok; dbg('layanan lokasi MENYALA'); }
+        else { dbg('layanan gagal menyala'); break; } // izin ditolak → jangan ulangi utk pesanan lain sekarang
+      } catch (e) { dbg('error: ' + (e && e.message || e)); }
     }
     saveMap(map);
   }
