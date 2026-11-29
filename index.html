@@ -27372,7 +27372,7 @@ window._yfTabSet = function(ctx, key) {
 async function _yfTabFetchActiveCount(ctx, baseQuery) {
   const st = window._yfTabState[ctx];
   try {
-    const r = await window._supaFetch('/rest/v1/food_orders?' + baseQuery + _yfTabStatusFilter('berlangsung') + '&select=id,status');
+    const r = await window._supaFetch('/rest/v1/food_orders?' + baseQuery + _yfTabStatusFilter('berlangsung') + '&select=id,status,updated_at,created_at,requeued_at');
     const ids = r.ok ? await r.json() : [];
     st.counts = { berlangsung: ids.length };
     st.activeRows = ids; // dipakai dasbor kurir utk siaran lokasi live (tak tergantung tab yang dibuka)
@@ -28397,7 +28397,8 @@ async function _kurirLoadMyDeliveries() {
     // Sumber = daftar pesanan aktif (bukan tab yang sedang dibuka), jadi buka tab Selesai tak menghentikan siaran.
     try { if (window._yfSyncAutoShare && st.activeRows) window._yfSyncAutoShare(st.activeRows.filter(o => o.status === 'dijemput' || o.status === 'menuju').map(o => o.id)); } catch (e) {}
     // Aplikasi Android: layanan lokasi latar belakang utk semua pesanan yang sedang diantar kurir ini
-    try { if (window._ymBgTrackSync && st.activeRows) window._ymBgTrackSync('food', st.activeRows.filter(o => ['diterima', 'dimasak', 'dijemput', 'menuju'].includes(o.status)).map(o => o.id), true); } catch (e) {}
+    // (pesanan yang tak berubah > 12 jam = sisa/lupa diselesaikan → diabaikan, sama seperti server)
+    try { if (window._ymBgTrackSync && st.activeRows) window._ymBgTrackSync('food', st.activeRows.filter(o => ['diterima', 'dimasak', 'dijemput', 'menuju'].includes(o.status) && window._ymBgFresh(o)).map(o => o.id), true); } catch (e) {}
     const r = await window._supaFetch(`/rest/v1/food_orders?${base}${_yfTabStatusFilter(st.tab)}&select=*&order=created_at.desc&limit=${st.limit}`);
     let rows = r.ok ? await r.json() : [];
     if (seq !== st.seq) return; // ada muat yang lebih baru — buang hasil lama
@@ -32713,7 +32714,7 @@ async function _ykLoadMyDeliveries() {
     const rows = r.ok ? await r.json() : [];
     window._ykMineById = {}; rows.forEach(o => { window._ykMineById[o.id] = o; });
     // Aplikasi Android: layanan lokasi latar belakang (daftar lengkap kalau < 20 baris)
-    try { if (window._ymBgTrackSync) window._ymBgTrackSync('yk', rows.filter(o => o.status === 'diambil').map(o => o.id), rows.length < 20); } catch (e) {}
+    try { if (window._ymBgTrackSync) window._ymBgTrackSync('yk', rows.filter(o => o.status === 'diambil' && window._ymBgFresh(o)).map(o => o.id), rows.length < 20); } catch (e) {}
     if (!rows.length) { box.innerHTML = '<p class="text-center text-gray-400 text-xs py-4">Belum ada pesanan yang kamu antar.</p>'; _ykSyncAutoShare([]); return; }
 
     // Badge unread PER TOMBOL 'Chat Pengirim' — pesan dari pengirim (bukan dari kurir sendiri)
@@ -35300,6 +35301,13 @@ window._yfLocOnlyChange = function (payload, sigMap) {
      PWA / iPhone / APK lama (tanpa plugin CourierTrack): blok ini tidak aktif.
      ═══════════════════════════════════════════════════════════════ -->
 <script>
+// Pesanan "aktif" yang tidak berubah > 12 jam dianggap basi (sisa uji / lupa diselesaikan) →
+// tidak menyalakan layanan lokasi. Sama dengan aturan server (ym_issue_track_token / ym_bg_track).
+window._ymBgFresh = function (o) {
+  var t = 0;
+  ['updated_at', 'created_at', 'requeued_at'].forEach(function (k) { var v = o && o[k] ? new Date(o[k]).getTime() : 0; if (v > t) t = v; });
+  return t > 0 && (Date.now() - t) < 12 * 3600 * 1000;
+};
 (function () {
   var C = window.Capacitor;
   var isNative = false;
