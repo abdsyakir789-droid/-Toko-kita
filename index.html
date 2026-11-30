@@ -20309,14 +20309,103 @@ window.closeSubForm = function(id) {
   setTimeout(function(){ el.style.display = 'none'; }, 350);
 };
 
+// ══ AKUN GOOGLE (tanpa kata sandi): verifikasi Ganti Nama / Nomor HP / Buat Kata Sandi lewat
+// KODE OTP yang dikirim ke email Google-nya. Akun email+password tetap memakai password seperti biasa.
+// Setelah akun Google membuat kata sandi (user_metadata.ym_has_password) → diperlakukan seperti akun biasa.
+window._ymIsGoogleOnly = async function () {
+  try {
+    var r = await window.supabase.auth.getSession();
+    var su = r && r.data && r.data.session && r.data.session.user;
+    if (!su) return false;
+    var am = su.app_metadata || {};
+    var prov = Array.isArray(am.providers) ? am.providers : [am.provider];
+    var hasGoogle = prov.indexOf('google') >= 0, hasEmail = prov.indexOf('email') >= 0;
+    return hasGoogle && !hasEmail && !(su.user_metadata && su.user_metadata.ym_has_password);
+  } catch (e) { return false; }
+};
+var _YM_PW_FIELD = { formGantiNama: 'namaPwInput', formGantiEmail: 'emailPwInput', formGantiHP: 'hpPwInput', formGantiPassword: 'pwLamaInput' };
+function _ymPwBlock(pwId) { var i = document.getElementById(pwId); return i && i.parentElement && i.parentElement.parentElement; }
+function _ymEscA(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+// Ubah tampilan form sesuai jenis akun (dipanggil tiap form dibuka)
+window._ymApplyAuthMode = async function (formId) {
+  var pwId = _YM_PW_FIELD[formId]; if (!pwId) return;
+  var form = document.getElementById(formId); if (!form) return;
+  var google = await window._ymIsGoogleOnly();
+  var block = _ymPwBlock(pwId);
+  var oldBox = document.getElementById('ymIdBox_' + pwId); if (oldBox) oldBox.remove();
+  var note = document.getElementById('ymIdNote_' + formId); if (note) note.remove();
+  var body = block && block.parentElement;
+  if (body) Array.prototype.forEach.call(body.children, function (c) { c.style.display = ''; });
+  var title = form.querySelector('span[style*="font-weight:900"]');
+  if (formId === 'formGantiPassword' && title) title.textContent = google ? 'Buat Kata Sandi' : 'Ganti Password';
+  if (formId === 'formGantiPassword' && !google) { var lb = document.getElementById('pwBaruInput'); var pp = lb && lb.parentElement && lb.parentElement.previousElementSibling; if (pp) pp.textContent = 'Password Baru'; }
+  if (!google || !block) return;
+  var email = (window._S && window._S.user && window._S.user.email) || '';
+  if (formId === 'formGantiEmail') {
+    // Email akun Google = email Google-nya; tidak diganti dari sini
+    Array.prototype.forEach.call(body.children, function (c) { c.style.display = 'none'; });
+    var n = document.createElement('div'); n.id = 'ymIdNote_' + formId;
+    n.style.cssText = 'background:#f0fdf4;border:1px solid #bbf7d0;border-radius:14px;padding:14px;font-size:13.5px;line-height:1.6;color:#111827';
+    n.innerHTML = 'Akun ini masuk lewat <b>Google</b>, jadi email akunnya mengikuti akun Google kamu:<br><b>' + _ymEscA(email) + '</b><br><br>Email ini tidak bisa diganti dari sini. Kalau ingin memakai email lain, daftar dengan email tersebut.';
+    body.insertBefore(n, body.firstChild);
+    return;
+  }
+  block.style.display = 'none';
+  if (formId === 'formGantiPassword') { var lbl = document.getElementById('pwBaruInput'); var p = lbl && lbl.parentElement && lbl.parentElement.previousElementSibling; if (p) p.textContent = 'Kata Sandi Baru (min. 8 karakter)'; }
+  var box = document.createElement('div'); box.id = 'ymIdBox_' + pwId;
+  box.innerHTML =
+    '<p style="font-size:12px;font-weight:600;color:#374151;margin:0 0 8px">Kode Verifikasi <span style="font-size:11px;color:#6b7280;font-weight:400">(dikirim ke ' + _ymEscA(email) + ')</span></p>' +
+    '<div style="display:flex;gap:8px;align-items:center">' +
+      '<input id="ymIdOtp_' + pwId + '" type="text" inputmode="numeric" maxlength="6" placeholder="6 digit kode" style="flex:1;min-width:0;padding:13px 14px;border:1.5px solid #e5e7eb;border-radius:14px;font-size:15px;font-family:monospace;letter-spacing:6px;outline:none;box-sizing:border-box;background:#fff;color:#111827"/>' +
+      '<button type="button" id="ymIdOtpBtn_' + pwId + '" onclick="_ymSendIdOtp(\'' + pwId + '\')" style="flex-shrink:0;background:#10B981;color:#fff;font-size:11px;font-weight:700;padding:12px 12px;border:none;border-radius:12px;cursor:pointer;white-space:nowrap">Kirim Kode</button>' +
+    '</div>' +
+    '<p style="font-size:12px;color:#111827;margin:8px 0 0;line-height:1.5">Akun kamu masuk lewat Google, jadi konfirmasinya memakai kode yang dikirim ke email Google kamu (cek aplikasi Gmail).</p>';
+  block.parentElement.insertBefore(box, block.nextSibling);
+};
+window._ymSendIdOtp = async function (pwId) {
+  var email = window._S && window._S.user && window._S.user.email;
+  if (!email) { showToast('Sesi habis, login ulang', 'red'); return; }
+  var btn = document.getElementById('ymIdOtpBtn_' + pwId);
+  if (btn) { btn.textContent = 'Mengirim...'; btn.disabled = true; }
+  try {
+    await _sendOtp(email, 'account_verify');
+    showToast('Kode verifikasi dikirim ke ' + email, 'green');
+    if (btn) _otpCountdown(btn.id, 60);
+  } catch (e) {
+    if (/OTP|menit/.test(e.message || '')) showRateLimitModal(e.message); else showToast('Gagal kirim kode: ' + (e.message || e), 'red');
+    if (btn) { btn.textContent = 'Kirim Kode'; btn.disabled = false; }
+  }
+};
+// Cek identitas sebelum menyimpan: akun Google → kode OTP email; akun biasa → password.
+window._ymCheckIdentity = async function (pwId) {
+  var u = window._S && window._S.user; if (!u) { showToast('Sesi habis, login ulang', 'red'); return false; }
+  if (await window._ymIsGoogleOnly()) {
+    var code = ((document.getElementById('ymIdOtp_' + pwId) || {}).value || '').trim();
+    if (!code) { showToast('Ketuk "Kirim Kode" lalu masukkan kode dari email', 'red'); return false; }
+    try { await _verifyOtp(u.email, code, 'account_verify'); return true; }
+    catch (e) { showToast(e.message || 'Kode salah atau kadaluarsa', 'red'); return false; }
+  }
+  var pw = ((document.getElementById(pwId) || {}).value || '').trim();
+  if (!pw) { showToast('Masukkan password untuk konfirmasi', 'red'); return false; }
+  // Validasi password langsung ke Auth API tanpa mengganggu sesi aktif
+  var res = await fetch(window._SUPA_URL + '/auth/v1/token?grant_type=password', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'apikey': window._SUPA_ANON },
+    body: JSON.stringify({ email: u.email, password: pw })
+  });
+  if (!res.ok) { showToast('Password salah', 'red'); return false; }
+  return true;
+};
+(function () {
+  var _open = window.openSubForm;
+  window.openSubForm = function (id) { var r = _open.apply(this, arguments); try { window._ymApplyAuthMode(id); } catch (e) {} return r; };
+})();
+
 // ── Simpan Nama Akun ──
 window.saveSettingsName = async function() {
   var u = window._S.user; if(!u){ showToast('Sesi habis, login ulang','red'); return; }
   var newName = (document.getElementById('settingsNameInput').value||'').trim();
-  var pw = (document.getElementById('namaPwInput').value||'').trim();
   if(!newName){ showToast('Nama tidak boleh kosong','red'); return; }
   if(newName === u.name){ showToast('Nama sama dengan sebelumnya','red'); return; }
-  if(!pw){ showToast('Masukkan password untuk konfirmasi','red'); return; }
 
   var btn = document.getElementById('settingsNameBtn');
   btn.disabled = true; btn.textContent = 'Memverifikasi...';
@@ -20334,14 +20423,8 @@ window.saveSettingsName = async function() {
       return;
     }
 
-    // Validasi password langsung ke Auth API tanpa ganggu session aktif
-    var verifyRes = await fetch(`${window._SUPA_URL}/auth/v1/token?grant_type=password`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'apikey': window._SUPA_ANON },
-      body: JSON.stringify({ email: u.email, password: pw })
-    });
-    if(!verifyRes.ok){
-      showToast('Password salah','red');
+    // Konfirmasi identitas: password (akun biasa) atau kode email (akun Google)
+    if(!(await window._ymCheckIdentity('namaPwInput'))){
       btn.disabled = false; btn.textContent = 'Konfirmasi Perubahan';
       return;
     }
@@ -20365,6 +20448,7 @@ window.saveSettingsName = async function() {
 
 // ── Simpan Email ──
 window.saveGantiEmail = async function() {
+  if (await window._ymIsGoogleOnly()) { showToast('Email akun Google mengikuti akun Google kamu dan tidak bisa diganti di sini','red'); return; }
   var emailLama = (document.getElementById('emailLamaInput').value||'').trim();
   var emailBaru = (document.getElementById('emailBaruInput').value||'').trim();
   var pw = (document.getElementById('emailPwInput').value||'').trim();
@@ -20420,6 +20504,26 @@ window.saveGantiEmail = async function() {
 
 // ── Simpan Password ──
 window.saveGantiPassword = async function() {
+  // Akun Google tanpa kata sandi → "Buat Kata Sandi" (konfirmasi lewat kode email, tanpa password lama)
+  if (await window._ymIsGoogleOnly()) {
+    var pwNew = (document.getElementById('pwBaruInput').value||'').trim();
+    if(pwNew.length < 8){ showToast('Kata sandi minimal 8 karakter','red'); return; }
+    var b = document.getElementById('pwConfirmBtn');
+    b.disabled=true; b.textContent='Memverifikasi...';
+    try {
+      if(!(await window._ymCheckIdentity('pwLamaInput'))) return;
+      b.textContent = 'Menyimpan...';
+      var rr = await window.supabase.auth.updateUser({ password: pwNew, data: { ym_has_password: true } });
+      if(rr.error){
+        if(/reauth|recent|nonce/i.test(rr.error.message||'')) throw new Error('Demi keamanan, keluar lalu masuk lagi dengan Google, kemudian coba buat kata sandi lagi.');
+        throw rr.error;
+      }
+      showToast('✅ Kata sandi dibuat! Sekarang kamu juga bisa masuk dengan email + kata sandi.','green');
+      closeSubForm('formGantiPassword');
+    } catch(e){ showToast('Gagal membuat kata sandi: '+(e.message||e),'red'); }
+    finally { b.disabled=false; b.textContent='Konfirmasi Perubahan'; }
+    return;
+  }
   var pwLama = (document.getElementById('pwLamaInput').value||'').trim();
   var pwBaru = (document.getElementById('pwBaruInput').value||'').trim();
   if(!pwLama){ showToast('Password lama tidak boleh kosong','red'); return; }
@@ -20457,18 +20561,15 @@ window.togglePw = function(inputId, btn) {
 window.saveGantiHP = async function() {
   var hpLama = (document.getElementById('hpLamaInput').value||'').trim();
   var hpBaru = (document.getElementById('hpBaruInput').value||'').trim();
-  var pw = (document.getElementById('hpPwInput').value||'').trim();
   if(!hpLama){ showToast('Nomor HP lama tidak boleh kosong','red'); return; }
   if(!hpBaru){ showToast('Nomor HP baru tidak boleh kosong','red'); return; }
-  if(!pw){ showToast('Masukkan password untuk konfirmasi','red'); return; }
   if(hpLama === hpBaru){ showToast('Nomor baru sama dengan yang lama','red'); return; }
   var btn = document.getElementById('hpConfirmBtn');
   btn.disabled=true; btn.textContent='Memverifikasi...';
   try {
     var u = window._S.user;
-    // Validasi password ke Supabase
-    var check = await window.supabase.auth.signInWithPassword({ email: u.email, password: pw });
-    if(check.error){ showToast('❌ Password salah!','red'); return; }
+    // Konfirmasi identitas: password (akun biasa) atau kode email (akun Google)
+    if(!(await window._ymCheckIdentity('hpPwInput'))) return;
     btn.textContent = 'Menyimpan...';
     if(u){
       await window._supaFetch('/rest/v1/users?uid=eq.'+u.uid,{method:'PATCH',prefer:'return=minimal',body:JSON.stringify({phone:hpBaru})});
